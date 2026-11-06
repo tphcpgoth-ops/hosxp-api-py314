@@ -262,6 +262,10 @@ async def batch_lookup(
         visit_sql = text("""
             SELECT 
                 o.hn, o.vstdate, o.vn, o.an, o.vsttime,
+                COALESCE(NULLIF(o.hospmain, ''), v.hospmain) AS hospmain,
+                hm.name AS hospmain_name,
+                COALESCE(NULLIF(o.hospsub, ''), v.hospsub) AS hospsub,
+                hs.name AS hospsub_name,
                 d.department AS department_name, doc.name AS doctor_name, pt.name AS pttype_name,
                 v.age_y, v.pdx, icd.name AS pdx_name, v.dx0, v.dx1, v.dx2, v.dx3, v.dx4, v.dx5,
                 v.income, v.paid_money,
@@ -273,6 +277,8 @@ async def batch_lookup(
             LEFT JOIN doctor doc ON doc.code = o.doctor
             LEFT JOIN pttype pt ON pt.pttype = o.pttype
             LEFT JOIN icd101 icd ON icd.code = v.pdx
+            LEFT JOIN hospcode hm ON hm.hospcode = COALESCE(NULLIF(o.hospmain, ''), v.hospmain)
+            LEFT JOIN hospcode hs ON hs.hospcode = COALESCE(NULLIF(o.hospsub, ''), v.hospsub)
             WHERE o.hn IN :hns AND o.vstdate IN :dates
             ORDER BY o.vn DESC
         """)
@@ -290,6 +296,10 @@ async def batch_lookup(
                     "an": vr.get("an") or "",
                     "vstdate": vdate_str,
                     "vsttime": str(vr.get("vsttime") or ""),
+                    "hospmain": vr.get("hospmain") or "",
+                    "hospmain_name": (vr.get("hospmain_name") or "").strip(),
+                    "hospsub": vr.get("hospsub") or "",
+                    "hospsub_name": (vr.get("hospsub_name") or "").strip(),
                     "department_name": vr.get("department_name") or "",
                     "doctor_name": vr.get("doctor_name") or "",
                     "pttype_name": vr.get("pttype_name") or "",
@@ -324,6 +334,10 @@ async def batch_lookup(
         latest_sql = text("""
             SELECT 
                 o.hn, o.vstdate, o.vn, o.an, o.vsttime,
+                COALESCE(NULLIF(o.hospmain, ''), v.hospmain) AS hospmain,
+                hm.name AS hospmain_name,
+                COALESCE(NULLIF(o.hospsub, ''), v.hospsub) AS hospsub,
+                hs.name AS hospsub_name,
                 d.department AS department_name, doc.name AS doctor_name, pt.name AS pttype_name,
                 v.age_y, v.pdx, icd.name AS pdx_name, v.dx0, v.dx1, v.dx2, v.dx3, v.dx4, v.dx5,
                 v.income, v.paid_money,
@@ -338,6 +352,8 @@ async def batch_lookup(
             LEFT JOIN doctor doc ON doc.code = o.doctor
             LEFT JOIN pttype pt ON pt.pttype = o.pttype
             LEFT JOIN icd101 icd ON icd.code = v.pdx
+            LEFT JOIN hospcode hm ON hm.hospcode = COALESCE(NULLIF(o.hospmain, ''), v.hospmain)
+            LEFT JOIN hospcode hs ON hs.hospcode = COALESCE(NULLIF(o.hospsub, ''), v.hospsub)
         """)
 
         lv_res = await db.execute(latest_sql, {"hns": list(latest_hn_set)})
@@ -350,6 +366,10 @@ async def batch_lookup(
                 "an": vr.get("an") or "",
                 "vstdate": vdate_str,
                 "vsttime": str(vr.get("vsttime") or ""),
+                "hospmain": vr.get("hospmain") or "",
+                "hospmain_name": (vr.get("hospmain_name") or "").strip(),
+                "hospsub": vr.get("hospsub") or "",
+                "hospsub_name": (vr.get("hospsub_name") or "").strip(),
                 "department_name": vr.get("department_name") or "",
                 "doctor_name": vr.get("doctor_name") or "",
                 "pttype_name": vr.get("pttype_name") or "",
