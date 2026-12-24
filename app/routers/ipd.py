@@ -297,6 +297,135 @@ async def get_ipd_admit_list(
     return {"total": len(rows), "data": [dict(r) for r in rows]}
 
 
+@router.get("/discharged-recent", summary="รายชื่อผู้ป่วยในที่จำหน่ายแล้วย้อนหลังไม่เกิน 1 เดือน สำหรับโทรติดตามเยี่ยม")
+async def get_ipd_discharged_recent(
+    start_date: Optional[str] = Query(default=None, description="วันที่จำหน่ายเริ่มต้น YYYY-MM-DD (ย้อนหลังไม่เกิน 1 เดือน)"),
+    end_date: Optional[str] = Query(default=None, description="วันที่จำหน่ายสิ้นสุด YYYY-MM-DD"),
+    ward: Optional[str] = Query(default=None, description="รหัสหรือชื่อตึกผู้ป่วยใน"),
+    an: Optional[str] = Query(default=None, description="เลขที่ผู้ป่วยใน (AN) เฉพาะราย"),
+    db: AsyncSession = Depends(get_db),
+):
+    today = date.today()
+    min_allowed = today - datetime.timedelta(days=31)
+
+    end_dt = today
+    if end_date:
+        try:
+            end_dt = min(today, date.fromisoformat(end_date))
+        except ValueError:
+            end_dt = today
+
+    start_dt = min_allowed
+    if start_date:
+        try:
+            start_dt = max(min_allowed, date.fromisoformat(start_date))
+        except ValueError:
+            start_dt = min_allowed
+
+    params = {
+        "start_date": start_dt.isoformat(),
+        "end_date": end_dt.isoformat(),
+    }
+
+    where_clauses = [
+        "i.dchdate IS NOT NULL",
+        "i.dchdate BETWEEN :start_date AND :end_date",
+    ]
+
+    if an and an.strip():
+        where_clauses = ["i.an = :an"]
+        params = {"an": an.strip()}
+    elif ward and ward.strip():
+        where_clauses.append("(i.ward = :ward OR w.name = :ward)")
+        params["ward"] = ward.strip()
+
+    where_sql = " AND ".join(where_clauses)
+
+    sql = f"""
+        SELECT
+            i.an,
+            i.hn,
+            CONCAT(COALESCE(p.pname, ''), COALESCE(p.fname, ''), ' ', COALESCE(p.lname, '')) AS patient_name,
+            COALESCE(a.age_y, TIMESTAMPDIFF(YEAR, p.birthday, COALESCE(i.regdate, CURDATE()))) AS age,
+            COALESCE(NULLIF(TRIM(p.hometel), ''), NULLIF(TRIM(p.informtel), '')) AS phone,
+            i.ward,
+            COALESCE(w.name, '') AS ward_name,
+            DATE_FORMAT(i.regdate, '%Y-%m-%d') AS admit_date,
+            COALESCE(CAST(i.regtime AS CHAR), '') AS admit_time,
+            DATE_FORMAT(i.dchdate, '%Y-%m-%d') AS discharge_date,
+            COALESCE(CAST(i.dchtime AS CHAR), '') AS discharge_time,
+            GREATEST(COALESCE(a.admdate, DATEDIFF(i.dchdate, i.regdate), 0), 0) AS los_days,
+            COALESCE(a.pdx, '') AS pdx,
+            COALESCE(NULLIF(TRIM(icd.tname), ''), COALESCE(TRIM(icd.name), '')) AS pdx_name,
+            COALESCE(a.dx0, '') AS dx0,
+            COALESCE(a.dx1, '') AS dx1,
+            COALESCE(TRIM(i.prediag), '') AS prediag,
+            COALESCE(TRIM(s.cc), '') AS cc,
+            COALESCE(dt.name, '') AS dchtype_name,
+            COALESCE(ds.name, '') AS dchstts_name
+        FROM ipt i
+        LEFT JOIN patient p ON p.hn = i.hn
+        LEFT JOIN an_stat a ON a.an = i.an
+        LEFT JOIN ward w ON w.ward = i.ward
+        LEFT JOIN icd101 icd ON icd.code = a.pdx
+        LEFT JOIN opdscreen s ON s.vn = i.vn
+        LEFT JOIN dchtype dt ON dt.dchtype = i.dchtype
+        LEFT JOIN dchstts ds ON ds.dchstts = i.dchstts
+        WHERE {where_sql}
+        ORDER BY i.dchdate DESC, i.dchtime DESC, i.an DESC
+        LIMIT 1000
+    """
+
+    result = await db.execute(text(sql), params)
+    rows = result.mappings().all()
+
+    items = []
+    for r in rows:
+        pdx = (r.get("pdx") or "").strip()
+        pdx_name = (r.get("pdx_name") or "").strip()
+        diagnosis = f"{pdx} - {pdx_name}" if (pdx and pdx_name) else (pdx or pdx_name)
+
+        cc = (r.get("cc") or "").strip()
+        prediag = (r.get("prediag") or "").strip()
+        if prediag and cc and prediag.lower() != cc.lower():
+            admit_reason = f"{prediag} (อาการแรกรับ: {cc})"
+        else:
+            admit_reason = prediag or cc
+
+        items.append({
+            "an": r.get("an") or "",
+            "hn": r.get("hn") or "",
+            "patient_name": (r.get("patient_name") or "").strip(),
+            "age": int(r["age"]) if r.get("age") is not None else None,
+            "phone": (r.get("phone") or "").strip(),
+            "ward": r.get("ward") or "",
+            "ward_name": (r.get("ward_name") or "").strip(),
+            "admit_date": r.get("admit_date") or "",
+            "admit_time": r.get("admit_time") or "",
+            "discharge_date": r.get("discharge_date") or "",
+            "discharge_time": r.get("discharge_time") or "",
+            "los_days": int(r.get("los_days") or 0),
+            "pdx": pdx,
+            "pdx_name": pdx_name,
+            "dx0": r.get("dx0") or "",
+            "dx1": r.get("dx1") or "",
+            "diagnosis": diagnosis,
+            "prediag": prediag,
+            "cc": cc,
+            "admit_reason": admit_reason,
+            "dchtype_name": (r.get("dchtype_name") or "").strip(),
+            "dchstts_name": (r.get("dchstts_name") or "").strip(),
+        })
+
+    return {
+        "success": True,
+        "start_date": start_dt.isoformat(),
+        "end_date": end_dt.isoformat(),
+        "total": len(items),
+        "data": items,
+    }
+
+
 @router.get("/daily-activity-report", summary="รายงานบันทึกกิจกรรมประจำวันผู้ป่วยใน (ตามตึกผู้ป่วย)")
 async def get_ipd_daily_activity_report(
     ward: str = Query(default="01", description="รหัสตึกผู้ป่วย"),
