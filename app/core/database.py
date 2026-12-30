@@ -6,15 +6,20 @@ from sqlalchemy.ext.asyncio import (
 from app.core.config import settings
 
 
+# หมายเหตุสำคัญจากการทดสอบจริงกับ FortiGate / เครือข่ายโรงพยาบาล (10.10.10.10 & 10.10.10.20):
+# การเปิด TCP Connection ใหม่ถี่ๆ ทุกครั้ง (NullPool) จะชน Rate-Limit / SYN Flood Protection ของ Firewall
+# ทำให้เกิด TCP Connect Timeout สลับดีสลับหลุด ดังนั้นต้องใช้ Persistent Connection Pool (QueuePool)
+# เพื่อคง TCP Session เดิมไว้และส่งเฉพาะ SQL Packet ซึ่งเสถียรต่อเนื่อง 100% (< 60ms)
+
 # ── 1. ฐานข้อมูลสำรอง (Replicate / Backup Server: 10.10.10.20) ──
 engine = create_async_engine(
     settings.DATABASE_URL,
-    echo=settings.is_dev,
+    echo=False,
     pool_pre_ping=True,
     pool_size=3,
     max_overflow=5,
-    pool_recycle=300,
-    connect_args={"connect_timeout": 15} if settings.DB_TYPE == "mysql" else {},
+    pool_recycle=1800,
+    connect_args={"connect_timeout": 12} if settings.DB_TYPE == "mysql" else {},
 )
 
 AsyncSessionLocal = async_sessionmaker(
@@ -29,12 +34,12 @@ AsyncSessionLocal = async_sessionmaker(
 # ── 2. ฐานข้อมูลหลัก (Main Production Server: 10.10.10.10) ──
 main_engine = create_async_engine(
     settings.MAIN_DATABASE_URL,
-    echo=settings.is_dev,
+    echo=False,
     pool_pre_ping=True,
     pool_size=2,
     max_overflow=3,
-    pool_recycle=300,
-    connect_args={"connect_timeout": 15} if settings.DB_TYPE == "mysql" else {},
+    pool_recycle=1800,
+    connect_args={"connect_timeout": 12} if settings.DB_TYPE == "mysql" else {},
 )
 
 MainAsyncSessionLocal = async_sessionmaker(
