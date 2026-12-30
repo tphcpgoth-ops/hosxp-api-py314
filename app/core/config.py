@@ -3,6 +3,7 @@ config.py — อ่านค่าจาก .env โดยใช้ python-dote
 (ไม่ใช้ pydantic-settings เพราะต้องการ pydantic v2 ซึ่งมี Rust)
 """
 import os
+from urllib.parse import quote_plus
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -10,11 +11,21 @@ load_dotenv()
 
 class Settings:
     DB_TYPE: str = os.getenv("DB_TYPE", "mysql")          # mysql | postgresql
-    DB_HOST: str = os.getenv("DB_HOST", "localhost")
+
+    # ฐานข้อมูลสำรอง / Replicate Server (ค่าเริ่มต้นสำหรับงานรายงานและ Dashboard เพื่อไม่ให้กระทบเครื่องหลัก)
+    DB_HOST: str = os.getenv("DB_HOST", "10.10.10.20")
     DB_PORT: int = int(os.getenv("DB_PORT", "3306"))
-    DB_NAME: str = os.getenv("DB_NAME", "hosxp")
+    DB_NAME: str = os.getenv("DB_NAME", "hos")
     DB_USER: str = os.getenv("DB_USER", "root")
     DB_PASS: str = os.getenv("DB_PASS", "")
+
+    # ฐานข้อมูลหลัก / Main Production Server (ใช้เปรียบเทียบสถานะการสำรองข้อมูล Replicate Monitor)
+    # หากไม่ได้ระบุแยก จะใช้ DB_PORT, DB_NAME, DB_USER, DB_PASS เดียวกันกับฐานสำรอง
+    MAIN_DB_HOST: str = os.getenv("MAIN_DB_HOST", "10.10.10.10")
+    MAIN_DB_PORT: int = int(os.getenv("MAIN_DB_PORT", os.getenv("DB_PORT", "3306")))
+    MAIN_DB_NAME: str = os.getenv("MAIN_DB_NAME", os.getenv("DB_NAME", "hos"))
+    MAIN_DB_USER: str = os.getenv("MAIN_DB_USER", os.getenv("DB_USER", "root"))
+    MAIN_DB_PASS: str = os.getenv("MAIN_DB_PASS", os.getenv("DB_PASS", ""))
 
     APP_NAME: str = os.getenv("APP_NAME", "HOSxP API")
     APP_ENV: str = os.getenv("APP_ENV", "development")
@@ -28,20 +39,35 @@ class Settings:
         i.strip() for i in os.getenv("BACKEND_CORS_ORIGINS", "http://localhost:8000").split(",") if i.strip()
     ]
 
-    @property
-    def DATABASE_URL(self) -> str:
+    def _build_db_url(self, host: str, port: int, name: str, user: str, password: str) -> str:
+        enc_user = quote_plus(user)
+        enc_pass = quote_plus(password)
         if self.DB_TYPE == "mysql":
             return (
-                f"mysql+aiomysql://{self.DB_USER}:{self.DB_PASS}"
-                f"@{self.DB_HOST}:{self.DB_PORT}/{self.DB_NAME}"
+                f"mysql+aiomysql://{enc_user}:{enc_pass}"
+                f"@{host}:{port}/{name}"
                 f"?charset=utf8mb4"
             )
-        else:
-            # PostgreSQL: ต้องติดตั้ง psycopg[binary] ใน requirements.txt
-            return (
-                f"postgresql+psycopg://{self.DB_USER}:{self.DB_PASS}"
-                f"@{self.DB_HOST}:{self.DB_PORT}/{self.DB_NAME}"
-            )
+        return (
+            f"postgresql+psycopg://{enc_user}:{enc_pass}"
+            f"@{host}:{port}/{name}"
+        )
+
+    @property
+    def DATABASE_URL(self) -> str:
+        return self._build_db_url(
+            self.DB_HOST, self.DB_PORT, self.DB_NAME, self.DB_USER, self.DB_PASS
+        )
+
+    @property
+    def MAIN_DATABASE_URL(self) -> str:
+        return self._build_db_url(
+            self.MAIN_DB_HOST,
+            self.MAIN_DB_PORT,
+            self.MAIN_DB_NAME,
+            self.MAIN_DB_USER,
+            self.MAIN_DB_PASS,
+        )
 
     @property
     def is_dev(self) -> bool:

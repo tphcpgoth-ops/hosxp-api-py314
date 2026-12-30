@@ -3,14 +3,18 @@ from sqlalchemy.ext.asyncio import (
     AsyncSession,
     async_sessionmaker,
 )
-from sqlalchemy.pool import NullPool
 from app.core.config import settings
 
 
+# ── 1. ฐานข้อมูลสำรอง (Replicate / Backup Server: 10.10.10.20) ──
 engine = create_async_engine(
     settings.DATABASE_URL,
-    echo=settings.is_dev,   # log SQL ตอน development
-    poolclass=NullPool,     # ไม่ค้าง connection — เหมาะกับ HOSxP
+    echo=settings.is_dev,
+    pool_pre_ping=True,
+    pool_size=3,
+    max_overflow=5,
+    pool_recycle=300,
+    connect_args={"connect_timeout": 15} if settings.DB_TYPE == "mysql" else {},
 )
 
 AsyncSessionLocal = async_sessionmaker(
@@ -22,8 +26,28 @@ AsyncSessionLocal = async_sessionmaker(
 )
 
 
+# ── 2. ฐานข้อมูลหลัก (Main Production Server: 10.10.10.10) ──
+main_engine = create_async_engine(
+    settings.MAIN_DATABASE_URL,
+    echo=settings.is_dev,
+    pool_pre_ping=True,
+    pool_size=2,
+    max_overflow=3,
+    pool_recycle=300,
+    connect_args={"connect_timeout": 15} if settings.DB_TYPE == "mysql" else {},
+)
+
+MainAsyncSessionLocal = async_sessionmaker(
+    bind=main_engine,
+    class_=AsyncSession,
+    expire_on_commit=False,
+    autocommit=False,
+    autoflush=False,
+)
+
+
 async def get_db():
-    """FastAPI Dependency — ใช้กับ Depends(get_db) ใน router"""
+    """FastAPI Dependency — เชื่อมต่อฐานข้อมูลสำรอง (Replicate DB: 10.10.10.20)"""
     async with AsyncSessionLocal() as session:
         try:
             yield session
@@ -34,13 +58,37 @@ async def get_db():
             await session.close()
 
 
+async def get_main_db():
+    """FastAPI Dependency — เชื่อมต่อฐานข้อมูลหลัก (Main Production DB: 10.10.10.10)"""
+    async with MainAsyncSessionLocal() as session:
+        try:
+            yield session
+        except Exception:
+            await session.rollback()
+            raise
+        finally:
+            await session.close()
+
+
 async def check_db_connection() -> bool:
-    """ทดสอบการเชื่อมต่อ DB ตอน startup"""
+    """ทดสอบการเชื่อมต่อ Replicate DB ตอน startup หรือ healthcheck"""
     try:
         from sqlalchemy import text
         async with engine.connect() as conn:
             await conn.execute(text("SELECT 1"))
         return True
     except Exception as e:
-        print(f"[DB ERROR] {e}")
+        print(f"[REPLICATE DB ERROR] {e}")
+        return False
+
+
+async def check_main_db_connection() -> bool:
+    """ทดสอบการเชื่อมต่อ Main DB ตอน startup หรือ healthcheck"""
+    try:
+        from sqlalchemy import text
+        async with main_engine.connect() as conn:
+            await conn.execute(text("SELECT 1"))
+        return True
+    except Exception as e:
+        print(f"[MAIN DB ERROR] {e}")
         return False
